@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>我的运动轨迹</title>
-<meta name="claude:search" content="一张交互地图，把多年来记录的所有户外运动 GPS 轨迹叠加在一起显示。可以按年份或运动类型着色和筛选，点月度柱状图只看某个月，点地点列表跳到对应城市，点轨迹查看日期、距离和用时。深色夜间地图上轨迹发光，类似 Strava 的个人热力图。">
+<meta name="claude:search" content="一张交互地图，把多年来记录的所有户外运动 GPS 轨迹叠加在一起显示。按年份着色和筛选，点月度柱状图只看某个月，点地点列表跳到对应城市，点轨迹查看日期、距离和用时。深色夜间地图上轨迹发光，类似 Strava 的个人热力图。">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600&display=swap" rel="stylesheet">
@@ -93,10 +93,7 @@ h2{font-size:13px;font-weight:600;color:var(--mute);margin:18px 0 8px}
    <div class="stat"><b class="num" id="sKm">–</b><span>公里</span></div>
    <div class="stat"><b class="num" id="sH">–</b><span>小时</span></div>
   </div>
-  <h2>着色方式</h2>
-  <div class="seg" role="group" aria-label="着色方式"><button id="byYear" aria-pressed="true">按年份</button><button id="byType" aria-pressed="false">按运动类型</button></div>
   <h2>年份</h2><div class="chips" id="years"></div>
-  <h2 id="typeH">运动类型</h2><div class="chips" id="types"></div>
 <style>
 .months{display:flex;align-items:flex-end;gap:2px;height:110px;border-bottom:1px solid var(--line);margin-top:6px}
 .months button{flex:1;height:100%;display:flex;align-items:flex-end;border:0;background:none;padding:0}
@@ -117,7 +114,7 @@ h2{font-size:13px;font-weight:600;color:var(--mute);margin:18px 0 8px}
   <div class="mtip" id="mtip"></div>
   <h2>地点 <span style="font-weight:400">· 点击跳转</span></h2>
   <ul class="places" id="places"></ul>
-  <p class="note" id="note">运动类型目前根据平均速度推测（步行 &lt; 7 km/h，跑步 7–15，骑行 15–45，更快的记为交通工具）。也可以在表格的「类型」列里手动改。点地图上的轨迹可查看详情。</p>
+  <p class="note" id="note">乘车路段（汽车、电车、巴士等）已自动去掉。点地图上的轨迹可查看日期、距离和用时；不想显示的运动，在表格「隐藏」列填「是」。</p>
  </aside>
 </div>
 <style>
@@ -134,9 +131,6 @@ h2{font-size:13px;font-weight:600;color:var(--mute);margin:18px 0 8px}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
 {
-const TYPE_CODE={1001:'步行',1002:'跑步',11007:'骑行',13001:'徒步'};
-const TYPES=['步行','跑步','徒步','骑行','交通工具','其他'];
-const TYPE_VAR={'步行':'--c1','跑步':'--c2','骑行':'--c3','徒步':'--c4','交通工具':'--c5','其他':'--c6'};
 const YEAR_VARS=['--c1','--c2','--c3','--c4','--c6'];
 let PLACES=[];  // 从表格的 places 分页读取：名称, 纬度, 经度, 半径km
 const $=id=>document.getElementById(id);
@@ -151,7 +145,7 @@ const pad=n=>String(n).padStart(2,'0');
 const dkey=d=>d.getFullYear()+'-'+pad(d.getMonth()+1);
 function hav(a,b){const R=6371,r=Math.PI/180,dl=(b[0]-a[0])*r,dn=(b[1]-a[1])*r;const h=Math.sin(dl/2)**2+Math.cos(a[0]*r)*Math.cos(b[0]*r)*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
 
-const state={mode:'year',years:new Set(),types:new Set(TYPES),month:null,sel:null};
+const state={years:new Set(),month:null,sel:null};
 let tracks=[],years=[],months=[];
 
 const map=L.map('map',{preferCanvas:true,zoomSnap:.5,worldCopyJump:true,attributionControl:true}).setView([35.68,139.7],11);
@@ -162,10 +156,9 @@ const trackLayer=L.layerGroup().addTo(map);
 function isDark(){const t=document.documentElement.dataset.theme;return t?t==='dark':matchMedia('(prefers-color-scheme: dark)').matches}
 
 function colorOf(t){
- if(state.mode==='type')return css(TYPE_VAR[t.kind]);
  return css(YEAR_VARS[years.indexOf(t.year)%YEAR_VARS.length]);
 }
-function visible(t){return state.years.has(t.year)&&state.types.has(t.kind)&&(!state.month||t.month===state.month)}
+function visible(t){return state.years.has(t.year)&&(!state.month||t.month===state.month)}
 
 function restyle(){
  for(const t of tracks){
@@ -183,12 +176,10 @@ function stats(){
  $('sH').textContent=Math.round(v.reduce((s,t)=>s+t.dur,0)/3600).toLocaleString();
 }
 function chips(){
- $('years').innerHTML=years.map(y=>{const n=tracks.filter(t=>t.year===y).length;return `<button class="chip" data-y="${y}" aria-pressed="${state.years.has(y)}" style="--k:var(${state.mode==='year'?YEAR_VARS[years.indexOf(y)%YEAR_VARS.length]:'--ink'})"><i></i><span class="num">${y}</span><small class="num">${n}</small></button>`}).join('');
- const present=TYPES.filter(k=>tracks.some(t=>t.kind===k));
- $('types').innerHTML=present.map(k=>{const n=tracks.filter(t=>t.kind===k).length;return `<button class="chip" data-k="${k}" aria-pressed="${state.types.has(k)}" style="--k:var(${state.mode==='type'?TYPE_VAR[k]:'--ink'})"><i></i>${k}<small class="num">${n}</small></button>`}).join('');
+ $('years').innerHTML=years.map(y=>{const n=tracks.filter(t=>t.year===y).length;return `<button class="chip" data-y="${y}" aria-pressed="${state.years.has(y)}" style="--k:var(${YEAR_VARS[years.indexOf(y)%YEAR_VARS.length]})"><i></i><span class="num">${y}</span><small class="num">${n}</small></button>`}).join('');
 }
 function monthChart(){
- const sum={};for(const t of tracks)if(state.years.has(t.year)&&state.types.has(t.kind))sum[t.month]=(sum[t.month]||0)+km(t.dist);
+ const sum={};for(const t of tracks)if(state.years.has(t.year))sum[t.month]=(sum[t.month]||0)+km(t.dist);
  const mx=Math.max(1,...months.map(m=>sum[m]||0));
  $('months').innerHTML=months.map(m=>`<button data-m="${m}" aria-pressed="${state.month===m}" aria-label="${m} ${fmtKm(sum[m]||0)} 公里" title="${m} · ${fmtKm(sum[m]||0)} km"><span style="height:${(sum[m]||0)/mx*100}%"></span></button>`).join('');
  $('m0').textContent=months[0]||'';$('m1').textContent=months[months.length-1]||'';
@@ -207,7 +198,7 @@ function popup(t){
  const d=new Date(t.t0),e=new Date(t.t1);
  const sp=t.dur>0?km(t.dist)/(t.dur/3600):0;
  const h=Math.floor(t.dur/3600),m=Math.round(t.dur%3600/60);
- return `${t.title?'<b>'+esc(t.title)+'</b><br>':''}<b>${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日</b> <span class="num">${pad(d.getHours())}:${pad(d.getMinutes())}–${pad(e.getHours())}:${pad(e.getMinutes())}</span><br>${esc(t.kind)}${t.typeGuess?'（推测）':''} · ${esc(t.place)}<br><span class="num">${fmtKm(km(t.dist))} km · ${h?h+' 小时 ':''}${m} 分 · ${sp.toFixed(1)} km/h</span>`;
+ return `${t.title?'<b>'+esc(t.title)+'</b><br>':''}<b>${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日</b> <span class="num">${pad(d.getHours())}:${pad(d.getMinutes())}–${pad(e.getHours())}:${pad(e.getMinutes())}</span><br>${esc(t.place)}<br><span class="num">${fmtKm(km(t.dist))} km · ${h?h+' 小时 ':''}${m} 分 · ${sp.toFixed(1)} km/h</span>`;
 }
 
 function placeOf(p){let best=null,bd=1e9;for(const [n,la,lo,r] of PLACES){const d=hav(p,[la,lo]);if(d<r&&d<bd){bd=d;best=n}}return best||'其他地点'}
@@ -248,20 +239,19 @@ async function load(url,pw){
  const out=[];
  for(const r of rows){if(!r['轨迹']||truthy(r['隐藏']))continue;
   try{const p=JSON.parse(await dec(key,r['轨迹']));
-   const sheetKind=(r['类型']||'').trim();
-   out.push({id:r.id,t0:p.t0,t1:p.t1,dist:p.d,pts:unpoly(p.p),kind:sheetKind||p.k,typeGuess:p.g&&(!sheetKind||sheetKind===p.k),title:(r['标题']||'').trim()})}catch(e){}}
+   const segs=(Array.isArray(p.p)?p.p:[p.p]).map(unpoly).filter(x=>x.length>1);if(!segs.length)continue;
+   out.push({id:r.id,t0:p.t0,t1:p.t1,dist:p.d,mov:p.m,segs,pts:segs.flat(),title:(r['标题']||'').trim()})}catch(e){}}
  return out.sort((a,b)=>a.t0-b.t0);
 }
 
 function start(raw){
- tracks=raw.map(r=>{const d=new Date(r.t0);const t=Object.assign({},r,{dur:Math.max(0,(r.t1-r.t0)/1000),year:d.getFullYear(),month:dkey(d)});if(!TYPES.includes(t.kind))TYPES.push(t.kind),TYPE_VAR[t.kind]='--c6',state.types.add(t.kind);t.place=placeOf(r.pts[0]);return t});
+ tracks=raw.map(r=>{const d=new Date(r.t0);const t=Object.assign({},r,{dur:r.mov!=null?r.mov:Math.max(0,(r.t1-r.t0)/1000),year:d.getFullYear(),month:dkey(d)});t.place=placeOf(r.pts[0]);return t});
  if(!tracks.length){$('lmsg').textContent='表格里没有可显示的轨迹';return}
- if(tracks.every(t=>!t.typeGuess))$('note').textContent='运动类型来自三星健康或你在表格里填的类型。点地图上的轨迹可查看详情。';
  years=[...new Set(tracks.map(t=>t.year))].sort();state.years=new Set(years);
  const a=new Date(tracks[0].t0),z=new Date(tracks[tracks.length-1].t0);months=[];
  for(let d=new Date(a.getFullYear(),a.getMonth(),1);d<=z;d.setMonth(d.getMonth()+1))months.push(dkey(d));
  $('range').textContent=`${a.getFullYear()}年${a.getMonth()+1}月 – ${z.getFullYear()}年${z.getMonth()+1}月`;
- for(const t of tracks){t.line=L.polyline(t.pts,{renderer:rend,weight:2.2,lineCap:'round',lineJoin:'round'});t.line.on('click',e=>{state.sel=t;restyle();L.popup().setLatLng(e.latlng).setContent(popup(t)).openOn(map)})}
+ for(const t of tracks){t.line=L.polyline(t.segs,{renderer:rend,weight:2.2,lineCap:'round',lineJoin:'round'});t.line.on('click',e=>{state.sel=t;restyle();L.popup().setLatLng(e.latlng).setContent(popup(t)).openOn(map)})}
  map.on('popupclose',()=>{state.sel=null;restyle()});
  places();refresh();
  const top=Object.values(placeIndex).filter(p=>p.name!=='其他地点').sort((x,y)=>y.n-x.n)[0];
@@ -279,10 +269,7 @@ $('lform').addEventListener('submit',async e=>{e.preventDefault();
  catch(err){$('lmsg').textContent=err.message||String(err);$('lgo').disabled=false}
 });
 
-$('byYear').onclick=()=>{state.mode='year';$('byYear').setAttribute('aria-pressed','true');$('byType').setAttribute('aria-pressed','false');refresh()};
-$('byType').onclick=()=>{state.mode='type';$('byType').setAttribute('aria-pressed','true');$('byYear').setAttribute('aria-pressed','false');refresh()};
 $('years').onclick=e=>{const b=e.target.closest('[data-y]');if(!b)return;const y=+b.dataset.y;state.years.has(y)?state.years.delete(y):state.years.add(y);refresh()};
-$('types').onclick=e=>{const b=e.target.closest('[data-k]');if(!b)return;const k=b.dataset.k;state.types.has(k)?state.types.delete(k):state.types.add(k);refresh()};
 $('months').onclick=e=>{const b=e.target.closest('[data-m]');if(!b)return;state.month=state.month===b.dataset.m?null:b.dataset.m;refresh()};
 $('places').onclick=e=>{const b=e.target.closest('[data-p]');if(!b)return;const p=placeIndex[b.dataset.p];if(!p)return;
  const ts=p.ts.filter(visible).length?p.ts.filter(visible):p.ts;

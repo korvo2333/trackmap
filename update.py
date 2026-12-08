@@ -10,6 +10,15 @@
     -> 读取表里已有的运动和加密参数，只为新运动生成 new_rows.csv，
        在 tracks 分页用「文件 → 导入 → 附加到当前工作表」加进去
 
+全部重新生成（处理规则有改动时用，密码不变，保留表里的标题和隐藏）:
+    python update.py <三星健康导出文件夹> --sheet <Google Sheet 网址> --rebuild
+    -> 生成 tracks.csv，在 tracks 分页用「替换当前工作表」导入
+
+乘车路段（汽车、电车、巴士等）会被自动去掉：
+    - 前后 30 秒内平均速度超过 VEHICLE_KMH 的路段不画
+    - GPS 中断超过 1 分钟又跳到 300 米外的地方断开，不连直线
+    - 去掉之后剩下不到 100 米的运动整条丢弃
+
 需要: pip install cryptography
 """
 import argparse, base64, csv, getpass, glob, io, json, math, os, re, sys, urllib.parse, urllib.request
@@ -21,10 +30,12 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 SUFFIX = ".com.samsung.health.exercise.location_data.json"
 MAX_ACC, TOL_M, MIN_DIST = 50.0, 3.0, 100
+VEHICLE_KMH = 32      # 超过这个速度视为乘车
+WINDOW_S = 30         # 判断速度用的前后时间窗（秒）
+MIN_SEG_M = 30        # 太短的碎段不画
 ITER = 250_000
 CHECK = "trackmap-ok"
-TYPE_NAMES = {1001: "步行", 1002: "跑步", 11007: "骑行", 13001: "徒步"}
-HEADER = ["id", "日期", "距离km", "用时分钟", "类型", "标题", "隐藏", "轨迹"]
+HEADER = ["id", "日期", "距离km", "用时分钟", "标题", "隐藏", "轨迹"]
 
 
 # ---------- 加密 ----------
@@ -74,6 +85,37 @@ def rdp(pts, tol):
     return [p for p, k in zip(pts, keep) if k]
 
 
+def split_vehicle(pts):
+    """pts: [(lat, lon, t_ms)] 按时间排序。返回去掉乘车路段后的若干段。"""
+    n = len(pts)
+    vmax = VEHICLE_KMH / 3.6
+    fast = [False] * n
+    j0 = j1 = 0
+    for i in range(n):
+        t = pts[i][2]
+        while pts[j0][2] < t - WINDOW_S * 1000:
+            j0 += 1
+        while j1 + 1 < n and pts[j1 + 1][2] <= t + WINDOW_S * 1000:
+            j1 += 1
+        a, b = j0, j1
+        if pts[b][2] - pts[a][2] < 20000:        # 采样太稀，用前后相邻点
+            a, b = max(0, i - 1), min(n - 1, i + 1)
+        span = (pts[b][2] - pts[a][2]) / 1000
+        fast[i] = span > 0 and hav(pts[a], pts[b]) / span > vmax
+    segs, cur = [], [pts[0]]
+    for i in range(1, n):
+        p, q = pts[i - 1], pts[i]
+        dt = (q[2] - p[2]) / 1000
+        d = hav(p, q)
+        jump = dt > 60 and d > 300          # 信号中断后跳到远处：断开，不连直线
+        if (fast[i - 1] and fast[i]) or (dt > 0 and d / dt > vmax and d > 50) or jump:
+            segs.append(cur); cur = [q]
+        else:
+            cur.append(q)
+    segs.append(cur)
+    return [s for s in segs if len(s) >= 2 and sum(hav(a, b) for a, b in zip(s, s[1:])) >= MIN_SEG_M]
+
+
 def polyline(pts):
     out, plat, plng = [], 0, 0
     for la, lo in pts:
@@ -96,29 +138,12 @@ def find_inputs(root):
     return jdirs, sorted(csvs)[-1:] if csvs else []
 
 
-def read_types(csv_path):
-    types = {}
-    with open(csv_path, encoding="utf-8-sig") as f:
-        lines = f.read().splitlines()
-    rows = csv.reader(lines[1:])
-    header = next(rows)
-    for r in rows:
-        d = dict(zip(header, r))
-        loc = next((v for k, v in d.items() if k.endswith("location_data")), "")
-        uid = loc.split(".")[0] if loc and loc not in ("0", "1") else next((v for k, v in d.items() if k.endswith("datauuid")), "")
-        et = next((v for k, v in d.items() if k.endswith("exercise_type")), "")
-        if uid and et.strip().isdigit():
-            types[uid] = int(et)
-    return types
-
-
 def load_tracks(root):
-    jdirs, csvs = find_inputs(root)
+    jdirs, _ = find_inputs(root)
     if not jdirs:
         sys.exit("找不到 com.samsung.shealth.exercise 文件夹，请确认路径是三星健康导出的文件夹。")
-    types = read_types(csvs[0]) if csvs else {}
-    print(f"轨迹文件夹: {jdirs[0]}\n运动记录 CSV: {csvs[0] if csvs else '没有找到（运动类型将按速度推测）'}")
-    tracks = []
+    print(f"轨迹文件夹: {jdirs[0]}")
+    tracks, dropped = [], 0
     for fp in glob.glob(os.path.join(jdirs[0], "*", "*" + SUFFIX)):
         uid = os.path.basename(fp)[: -len(SUFFIX)]
         try:
@@ -134,20 +159,16 @@ def load_tracks(root):
         for p in pts[1:]:
             if hav(clean[-1], p) / max((p[2] - clean[-1][2]) / 1000, 0.001) < 70:
                 clean.append(p)
-        dist = sum(hav(a, b) for a, b in zip(clean, clean[1:]))
+        segs = split_vehicle(clean)
+        dist = sum(hav(a, b) for s_ in segs for a, b in zip(s_, s_[1:]))
         if dist < MIN_DIST:
+            dropped += 1
             continue
-        t0, t1 = clean[0][2], clean[-1][2]
-        code = types.get(uid)
-        if code in TYPE_NAMES:
-            kind = TYPE_NAMES[code]
-        elif code is not None:
-            kind = "其他"
-        else:
-            v = dist / 1000 / max((t1 - t0) / 3.6e6, 1e-6)
-            kind = "步行" if v < 7 else "跑步" if v < 15 else "骑行" if v < 45 else "交通工具"
-        tracks.append({"id": uid, "t0": t0, "t1": t1, "dist": round(dist), "kind": kind,
-                       "guess": code is None, "pts": [(p[0], p[1]) for p in rdp(clean, TOL_M)]})
+        moving = sum(s_[-1][2] - s_[0][2] for s_ in segs) / 1000
+        tracks.append({"id": uid, "t0": segs[0][0][2], "t1": segs[-1][-1][2], "dist": round(dist), "mov": round(moving),
+                       "segs": [[(p[0], p[1]) for p in rdp(s_, TOL_M)] for s_ in segs]})
+    if dropped:
+        print(f"去掉乘车路段后太短、整条丢弃的记录: {dropped} 条")
     tracks.sort(key=lambda t: t["t0"])
     return tracks
 
@@ -164,13 +185,15 @@ def read_tab(sid, tab):
         return list(csv.reader(io.StringIO(r.read().decode("utf-8"))))
 
 
-def to_rows(aes, tracks):
+def to_rows(aes, tracks, keep=None):
+    keep = keep or {}
     rows = []
     for t in tracks:
-        payload = json.dumps({"t0": t["t0"], "t1": t["t1"], "d": t["dist"], "k": t["kind"], "g": t["guess"],
-                              "p": polyline(t["pts"])}, separators=(",", ":"), ensure_ascii=False)
+        payload = json.dumps({"t0": t["t0"], "t1": t["t1"], "d": t["dist"], "m": t["mov"],
+                              "p": [polyline(s_) for s_ in t["segs"]]}, separators=(",", ":"), ensure_ascii=False)
+        title, hidden = keep.get(t["id"], ("", ""))
         rows.append([t["id"], datetime.fromtimestamp(t["t0"] / 1000).strftime("%Y-%m-%d %H:%M"),
-                     f"{t['dist'] / 1000:.2f}", round((t["t1"] - t["t0"]) / 60000), t["kind"], "", "", enc(aes, payload)])
+                     f"{t['dist'] / 1000:.2f}", round(t["mov"] / 60), title, hidden, enc(aes, payload)])
     return rows
 
 
@@ -186,6 +209,7 @@ def main():
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--init", action="store_true", help="第一次使用：生成新的加密参数和全部轨迹")
     g.add_argument("--sheet", help="已有 Google Sheet 的网址：只生成新增的运动")
+    ap.add_argument("--rebuild", action="store_true", help="配合 --sheet：全部重新生成，保留表里的标题和隐藏")
     ap.add_argument("--out", default=".", help="CSV 输出文件夹，默认当前文件夹")
     ap.add_argument("--password", help="不建议在命令行写密码；不填会提示输入")
     a = ap.parse_args()
@@ -208,7 +232,13 @@ def main():
     sid = sheet_id(a.sheet)
     try:
         cfg = {r[0]: r[1] for r in read_tab(sid, "config")[1:] if len(r) >= 2}
-        existing = {r[0] for r in read_tab(sid, "tracks")[1:] if r}
+        trows = read_tab(sid, "tracks")
+        h = trows[0] if trows else []
+        col = lambda name: h.index(name) if name in h else None
+        ti, hi = col("标题"), col("隐藏")
+        keep = {r[0]: (r[ti] if ti is not None and ti < len(r) else "", r[hi] if hi is not None and hi < len(r) else "")
+                for r in trows[1:] if r}
+        existing = set(keep)
     except Exception as e:
         sys.exit(f"读取表格失败：{e}\n请确认表格的共享设置是「知道链接的任何人可查看」。")
     pw = a.password or getpass.getpass("访问密码: ")
@@ -217,6 +247,10 @@ def main():
         assert dec(aes, cfg["check"]) == CHECK
     except Exception:
         sys.exit("密码不对")
+    if a.rebuild:
+        write_csv(os.path.join(a.out, "tracks.csv"), HEADER, to_rows(aes, tracks, keep))
+        print("请在 tracks 分页用「替换当前工作表」导入 tracks.csv（取消勾选「将文本转换为数字、日期和公式」）")
+        return
     new = [t for t in tracks if t["id"] not in existing]
     print(f"表格里已有 {len(existing)} 条，新增 {len(new)} 条")
     if new:
