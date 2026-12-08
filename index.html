@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>我的运动轨迹</title>
+<meta name="claude:search" content="一张交互地图，把多年来记录的所有户外运动 GPS 轨迹叠加在一起显示。可以按年份或运动类型着色和筛选，点月度柱状图只看某个月，点地点列表跳到对应城市，点轨迹查看日期、距离和用时。深色夜间地图上轨迹发光，类似 Strava 的个人热力图。">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: 安静、私人的运动日志，夜里摊开的一张轨迹图
+   IDEA: 一张夜间航拍底图，走过的路像城市灯光一样发亮
+   PICTURE: 全屏地图本身，上千条轨迹叠出常去街区的形状
+   COLOUR and TYPE: 深青黑海面 + 略亮陆地，轨迹用天蓝/玫红/青柠三色；数字用 Outfit，中文用系统黑体
+   LAYOUT: 地图占满左侧，右侧 360px 面板放统计、筛选、月度柱和地点；窄屏地图在上、面板在下 */
+:root{color-scheme:light dark;
+--bg:light-dark(#f4f1ea,#0b1519);--panel:light-dark(#fffdf8,#101d23);--ink:light-dark(#14232a,#e7eff1);--mute:light-dark(#5c6b70,#8fa3a9);
+--line:light-dark(#e2ddd2,#1f3139);--sea:light-dark(#dce8ec,#0b1519);--land:light-dark(#f4f1ea,#15242b);
+--c1:light-dark(#0277bd,#4fc3f7);--c2:light-dark(#d81b60,#ff5d8f);--c3:light-dark(#4f7d00,#c6f432);--c4:light-dark(#6a3fc4,#b388ff);--c5:light-dark(#7b8a90,#8a989d);--c6:light-dark(#b26a00,#ffb347)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 "PingFang SC","Hiragino Sans","Noto Sans CJK SC","Microsoft YaHei",system-ui,sans-serif;overflow-x:clip}
+.num{font-family:Outfit,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid var(--c1);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.app{display:grid;grid-template-columns:minmax(0,1fr) 360px;height:100vh;height:100dvh}
+#map{background:var(--sea);height:100%}
+.side{background:var(--panel);border-left:1px solid var(--line);overflow-y:auto;padding:22px 20px 28px}
+@media(max-width:820px){.app{grid-template-columns:1fr;grid-template-rows:62vh auto;height:auto}.side{border-left:0;border-top:1px solid var(--line)}}
+h1{font-size:32px;line-height:1.05;margin:0 0 4px;font-weight:600;letter-spacing:.01em}
+.sub{color:var(--mute);font-size:13px;margin:0 0 18px}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:20px}
+.stat b{display:block;font-size:26px;font-weight:600;line-height:1.1;white-space:nowrap}
+.stat span{font-size:13px;color:var(--mute)}
+h2{font-size:13px;font-weight:600;color:var(--mute);margin:18px 0 8px}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;padding:3px;gap:3px}
+.seg button{flex:1;border:0;background:none;border-radius:7px;min-height:38px}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--panel)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);background:none;border-radius:999px;padding:0 12px;min-height:36px;font-size:14px}
+.chip i{width:10px;height:10px;border-radius:50%;background:var(--k)}
+.chip small{color:var(--mute)}
+.chip[aria-pressed=false]{opacity:.42}
+.chip[aria-pressed=false] i{background:none;border:1.5px solid var(--k)}
+.login{position:fixed;inset:0;z-index:2000;display:grid;place-items:center;padding:20px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(6px)}
+.login form{width:min(440px,100%);background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:26px 24px;display:grid;gap:6px;box-shadow:0 20px 60px rgba(0,0,0,.25)}
+.login .lt{font-size:28px;color:var(--ink);margin:0}.lsub{color:var(--mute);font-size:14px;margin:0 0 10px}
+.login label{font-size:13px;color:var(--mute);margin-top:6px}
+.login input[type=url],.login input[type=password]{font:inherit;font-size:16px;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+.login input:focus-visible{outline:2px solid var(--c1);outline-offset:1px}
+.login .lrem{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)}
+.login button{margin-top:12px;min-height:46px;border:0;border-radius:10px;background:var(--ink);color:var(--panel);font-weight:600;font-size:16px}
+.login button:disabled{opacity:.5}.lmsg{min-height:22px;margin:4px 0 0;font-size:14px;color:var(--c2)}
+.mapwrap{position:relative;height:100%}
+</style>
+<div class="app">
+ <div class="mapwrap"><div id="map" role="application" aria-label="运动轨迹地图"></div><div class="login" id="login"><form id="lform" autocomplete="on">
+   <h2 class="lt">打开轨迹地图</h2>
+   <p class="lsub">轨迹坐标加密存在 Google Sheet 里，需要表格网址和密码才能解开。</p>
+   <label for="lurl">Google Sheet 网址</label>
+   <input id="lurl" name="sheet" type="url" required placeholder="https://docs.google.com/spreadsheets/d/…" autocomplete="url">
+   <label for="lpw">密码</label>
+   <input id="lpw" name="password" type="password" required autocomplete="current-password">
+   <label class="lrem"><input type="checkbox" id="lrem"> 在这台设备上记住表格网址（不保存密码）</label>
+   <button id="lgo" type="submit">打开地图</button>
+   <p class="lmsg" id="lmsg" role="status"></p>
+  </form></div></div>
+ <aside class="side">
+  <h1>我的运动轨迹</h1>
+  <p class="sub" id="range">等待打开</p>
+  <div class="stats">
+   <div class="stat"><b class="num" id="sN">–</b><span>次运动</span></div>
+   <div class="stat"><b class="num" id="sKm">–</b><span>公里</span></div>
+   <div class="stat"><b class="num" id="sH">–</b><span>小时</span></div>
+  </div>
+  <h2>着色方式</h2>
+  <div class="seg" role="group" aria-label="着色方式"><button id="byYear" aria-pressed="true">按年份</button><button id="byType" aria-pressed="false">按运动类型</button></div>
+  <h2>年份</h2><div class="chips" id="years"></div>
+  <h2 id="typeH">运动类型</h2><div class="chips" id="types"></div>
+<style>
+.months{display:flex;align-items:flex-end;gap:2px;height:110px;border-bottom:1px solid var(--line);margin-top:6px}
+.months button{flex:1;height:100%;display:flex;align-items:flex-end;border:0;background:none;padding:0}
+.months button span{display:block;width:100%;background:var(--ink);opacity:.55;border-radius:2px 2px 0 0;min-height:1px}
+.months button:hover span{opacity:.9}
+.months button[aria-pressed=true] span{background:var(--c2);opacity:1}
+.mlab{display:flex;justify-content:space-between;font-size:13px;color:var(--mute);margin-top:4px}
+.mtip{font-size:13px;color:var(--mute);min-height:20px;margin-top:4px}
+.places{list-style:none;margin:0;padding:0}
+.places button{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:12px;width:100%;border:0;border-bottom:1px solid var(--line);background:none;padding:0 2px;min-height:42px;align-items:center;text-align:start}
+.places button:hover{background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.places .num{color:var(--mute);font-size:14px;text-align:end;white-space:nowrap}
+.note{font-size:13px;color:var(--mute);margin-top:22px;line-height:1.6}
+</style>
+  <h2>每月距离 <span style="font-weight:400">· 点柱子只看该月</span></h2>
+  <div class="months" id="months"></div>
+  <div class="mlab num"><span id="m0"></span><span id="m1"></span></div>
+  <div class="mtip" id="mtip"></div>
+  <h2>地点 <span style="font-weight:400">· 点击跳转</span></h2>
+  <ul class="places" id="places"></ul>
+  <p class="note" id="note">运动类型目前根据平均速度推测（步行 &lt; 7 km/h，跑步 7–15，骑行 15–45，更快的记为交通工具）。也可以在表格的「类型」列里手动改。点地图上的轨迹可查看详情。</p>
+ </aside>
+</div>
+<style>
+.leaflet-container{font:inherit;background:var(--sea)}
+.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:var(--panel);color:var(--ink)}
+.leaflet-popup-content{margin:12px 16px;font-size:14px;line-height:1.6}
+.leaflet-popup-content b{font-size:16px}
+.leaflet-bar a{background:var(--panel);color:var(--ink);border-color:var(--line)}
+.leaflet-control-attribution{background:color-mix(in srgb,var(--panel) 80%,transparent)!important;color:var(--mute)}
+.leaflet-control-attribution a{color:var(--mute)}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+{
+const TYPE_CODE={1001:'步行',1002:'跑步',11007:'骑行',13001:'徒步'};
+const TYPES=['步行','跑步','徒步','骑行','交通工具','其他'];
+const TYPE_VAR={'步行':'--c1','跑步':'--c2','骑行':'--c3','徒步':'--c4','交通工具':'--c5','其他':'--c6'};
+const YEAR_VARS=['--c1','--c2','--c3','--c4','--c6'];
+let PLACES=[];  // 从表格的 places 分页读取：名称, 纬度, 经度, 半径km
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const km=m=>m/1000;
+const fmtKm=x=>x>=100?Math.round(x).toLocaleString():x.toFixed(1);
+const pad=n=>String(n).padStart(2,'0');
+const dkey=d=>d.getFullYear()+'-'+pad(d.getMonth()+1);
+function hav(a,b){const R=6371,r=Math.PI/180,dl=(b[0]-a[0])*r,dn=(b[1]-a[1])*r;const h=Math.sin(dl/2)**2+Math.cos(a[0]*r)*Math.cos(b[0]*r)*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
+
+const state={mode:'year',years:new Set(),types:new Set(TYPES),month:null,sel:null};
+let tracks=[],years=[],months=[];
+
+const map=L.map('map',{preferCanvas:true,zoomSnap:.5,worldCopyJump:true,attributionControl:true}).setView([35.68,139.7],11);
+const rend=L.canvas({padding:.3,tolerance:7});
+const tiles=L.tileLayer('https://{s}.basemaps.cartocdn.com/{v}/{z}/{x}/{y}{r}.png',{subdomains:'abcd',maxZoom:19,v:'dark_all',attribution:'&copy; OpenStreetMap &copy; CARTO'}).addTo(map);
+const trackLayer=L.layerGroup().addTo(map);
+
+function isDark(){const t=document.documentElement.dataset.theme;return t?t==='dark':matchMedia('(prefers-color-scheme: dark)').matches}
+
+function colorOf(t){
+ if(state.mode==='type')return css(TYPE_VAR[t.kind]);
+ return css(YEAR_VARS[years.indexOf(t.year)%YEAR_VARS.length]);
+}
+function visible(t){return state.years.has(t.year)&&state.types.has(t.kind)&&(!state.month||t.month===state.month)}
+
+function restyle(){
+ for(const t of tracks){
+  const on=visible(t),sel=state.sel===t;
+  if(on&&!trackLayer.hasLayer(t.line))trackLayer.addLayer(t.line);
+  if(!on&&trackLayer.hasLayer(t.line))trackLayer.removeLayer(t.line);
+  if(on)t.line.setStyle(sel?{color:css('--ink'),weight:5,opacity:1}:{color:colorOf(t),weight:2.2,opacity:isDark()?.6:.7});
+ }
+ if(state.sel&&visible(state.sel))state.sel.line.bringToFront();
+}
+function stats(){
+ const v=tracks.filter(visible);
+ $('sN').textContent=v.length.toLocaleString();
+ $('sKm').textContent=fmtKm(v.reduce((s,t)=>s+km(t.dist),0));
+ $('sH').textContent=Math.round(v.reduce((s,t)=>s+t.dur,0)/3600).toLocaleString();
+}
+function chips(){
+ $('years').innerHTML=years.map(y=>{const n=tracks.filter(t=>t.year===y).length;return `<button class="chip" data-y="${y}" aria-pressed="${state.years.has(y)}" style="--k:var(${state.mode==='year'?YEAR_VARS[years.indexOf(y)%YEAR_VARS.length]:'--ink'})"><i></i><span class="num">${y}</span><small class="num">${n}</small></button>`}).join('');
+ const present=TYPES.filter(k=>tracks.some(t=>t.kind===k));
+ $('types').innerHTML=present.map(k=>{const n=tracks.filter(t=>t.kind===k).length;return `<button class="chip" data-k="${k}" aria-pressed="${state.types.has(k)}" style="--k:var(${state.mode==='type'?TYPE_VAR[k]:'--ink'})"><i></i>${k}<small class="num">${n}</small></button>`}).join('');
+}
+function monthChart(){
+ const sum={};for(const t of tracks)if(state.years.has(t.year)&&state.types.has(t.kind))sum[t.month]=(sum[t.month]||0)+km(t.dist);
+ const mx=Math.max(1,...months.map(m=>sum[m]||0));
+ $('months').innerHTML=months.map(m=>`<button data-m="${m}" aria-pressed="${state.month===m}" aria-label="${m} ${fmtKm(sum[m]||0)} 公里" title="${m} · ${fmtKm(sum[m]||0)} km"><span style="height:${(sum[m]||0)/mx*100}%"></span></button>`).join('');
+ $('m0').textContent=months[0]||'';$('m1').textContent=months[months.length-1]||'';
+ $('mtip').textContent=state.month?`只显示 ${state.month}（${fmtKm(sum[state.month]||0)} km）· 再点一次取消`:'';
+}
+function places(){
+ const g={};for(const t of tracks){(g[t.place]??={name:t.place,n:0,d:0,ts:[]});g[t.place].n++;g[t.place].d+=km(t.dist);g[t.place].ts.push(t)}
+ const list=Object.values(g).sort((a,b)=>(a.name==='其他地点')-(b.name==='其他地点')||b.n-a.n);
+ $('places').innerHTML=list.map((p,i)=>`<li><button data-p="${esc(p.name)}"><span>${esc(p.name)}</span><span class="num">${p.n} 次</span><span class="num">${fmtKm(p.d)} km</span></button></li>`).join('');
+ placeIndex=g;
+}
+let placeIndex={};
+function refresh(){restyle();stats();chips();monthChart()}
+
+function popup(t){
+ const d=new Date(t.t0),e=new Date(t.t1);
+ const sp=t.dur>0?km(t.dist)/(t.dur/3600):0;
+ const h=Math.floor(t.dur/3600),m=Math.round(t.dur%3600/60);
+ return `${t.title?'<b>'+esc(t.title)+'</b><br>':''}<b>${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日</b> <span class="num">${pad(d.getHours())}:${pad(d.getMinutes())}–${pad(e.getHours())}:${pad(e.getMinutes())}</span><br>${esc(t.kind)}${t.typeGuess?'（推测）':''} · ${esc(t.place)}<br><span class="num">${fmtKm(km(t.dist))} km · ${h?h+' 小时 ':''}${m} 分 · ${sp.toFixed(1)} km/h</span>`;
+}
+
+function placeOf(p){let best=null,bd=1e9;for(const [n,la,lo,r] of PLACES){const d=hav(p,[la,lo]);if(d<r&&d<bd){bd=d;best=n}}return best||'其他地点'}
+
+function recolorBase(){tiles.options.v=isDark()?'dark_all':'light_all';tiles.redraw()}
+// ---------- 读取 Google Sheet 并解密 ----------
+function parseCSV(text){const rows=[];let row=[],f='',q=false;
+ for(let i=0;i<text.length;i++){const c=text[i];
+  if(q){if(c==='"'){if(text[i+1]==='"'){f+='"';i++}else q=false}else f+=c}
+  else if(c==='"')q=true;else if(c===','){row.push(f);f=''}else if(c==='\n'){row.push(f);rows.push(row);row=[];f=''}else if(c!=='\r')f+=c}
+ if(f!==''||row.length){row.push(f);rows.push(row)}return rows}
+function sheetId(u){const m=String(u).match(/\/d\/([a-zA-Z0-9_-]+)/);return m?m[1]:String(u).trim()}
+async function readTab(id,tab){
+ const r=await fetch(`https://docs.google.com/spreadsheets/d/${encodeURIComponent(id)}/gviz/tq?tqx=out:csv&headers=1&sheet=${encodeURIComponent(tab)}`);
+ if(!r.ok)throw new Error('读不到表格（'+r.status+'）');
+ const t=await r.text();if(t.trimStart().startsWith('<'))throw new Error('读不到表格，请确认共享设置是「知道链接的任何人可查看」');
+ const rows=parseCSV(t);const h=rows.shift()||[];return rows.map(r=>Object.fromEntries(h.map((k,i)=>[k.trim(),r[i]??''])))}
+const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+async function keyFrom(pw,salt,iter){const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(pw),'PBKDF2',false,['deriveKey']);
+ return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:iter,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['decrypt'])}
+async function dec(key,s){const raw=b64(s);return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:raw.slice(0,12)},key,raw.slice(12)))}
+function unpoly(str){const pts=[];let i=0,la=0,lo=0;
+ while(i<str.length){for(const k of [0,1]){let r=0,sh=0,b;do{b=str.charCodeAt(i++)-63;r|=(b&31)<<sh;sh+=5}while(b>=32);const d=r&1?~(r>>1):r>>1;if(k)lo+=d;else la+=d}pts.push([la/1e5,lo/1e5])}
+ return pts}
+const truthy=v=>/^(true|1|是|y|yes|x|✓|隐藏)$/i.test(String(v).trim());
+
+async function load(url,pw){
+ const id=sheetId(url);
+ $('lmsg').textContent='正在读取表格…';
+ const [cfgRows,rows,placeRows]=await Promise.all([readTab(id,'config'),readTab(id,'tracks'),readTab(id,'places').catch(()=>[])]);
+ const cfg=Object.fromEntries(cfgRows.map(r=>[r.key,r.value]));
+ if(!cfg.salt)throw new Error('表格里没有 config 分页');
+ $('lmsg').textContent='正在验证密码…';
+ const key=await keyFrom(pw,b64(cfg.salt),+cfg.iter||250000);
+ try{if(await dec(key,cfg.check)!=='trackmap-ok')throw 0}catch(e){throw new Error('密码不对')}
+ PLACES=placeRows.map(r=>[r['名称'],+r['纬度'],+r['经度'],+r['半径km']||20]).filter(p=>p[0]&&isFinite(p[1])&&isFinite(p[2]));
+ $('lmsg').textContent=`正在解密 ${rows.length} 条轨迹…`;
+ const out=[];
+ for(const r of rows){if(!r['轨迹']||truthy(r['隐藏']))continue;
+  try{const p=JSON.parse(await dec(key,r['轨迹']));
+   const sheetKind=(r['类型']||'').trim();
+   out.push({id:r.id,t0:p.t0,t1:p.t1,dist:p.d,pts:unpoly(p.p),kind:sheetKind||p.k,typeGuess:p.g&&(!sheetKind||sheetKind===p.k),title:(r['标题']||'').trim()})}catch(e){}}
+ return out.sort((a,b)=>a.t0-b.t0);
+}
+
+function start(raw){
+ tracks=raw.map(r=>{const d=new Date(r.t0);const t=Object.assign({},r,{dur:Math.max(0,(r.t1-r.t0)/1000),year:d.getFullYear(),month:dkey(d)});if(!TYPES.includes(t.kind))TYPES.push(t.kind),TYPE_VAR[t.kind]='--c6',state.types.add(t.kind);t.place=placeOf(r.pts[0]);return t});
+ if(!tracks.length){$('lmsg').textContent='表格里没有可显示的轨迹';return}
+ if(tracks.every(t=>!t.typeGuess))$('note').textContent='运动类型来自三星健康或你在表格里填的类型。点地图上的轨迹可查看详情。';
+ years=[...new Set(tracks.map(t=>t.year))].sort();state.years=new Set(years);
+ const a=new Date(tracks[0].t0),z=new Date(tracks[tracks.length-1].t0);months=[];
+ for(let d=new Date(a.getFullYear(),a.getMonth(),1);d<=z;d.setMonth(d.getMonth()+1))months.push(dkey(d));
+ $('range').textContent=`${a.getFullYear()}年${a.getMonth()+1}月 – ${z.getFullYear()}年${z.getMonth()+1}月`;
+ for(const t of tracks){t.line=L.polyline(t.pts,{renderer:rend,weight:2.2,lineCap:'round',lineJoin:'round'});t.line.on('click',e=>{state.sel=t;restyle();L.popup().setLatLng(e.latlng).setContent(popup(t)).openOn(map)})}
+ map.on('popupclose',()=>{state.sel=null;restyle()});
+ places();refresh();
+ const top=Object.values(placeIndex).filter(p=>p.name!=='其他地点').sort((x,y)=>y.n-x.n)[0];
+ map.fitBounds(L.latLngBounds((top?top.ts:tracks).flatMap(t=>t.pts)),{padding:[20,20]});
+ $('login').remove();
+}
+
+const SKEY='trackmap.sheet';
+try{const s=localStorage.getItem(SKEY);if(s){$('lurl').value=s;$('lrem').checked=true}}catch(e){}
+$('lform').addEventListener('submit',async e=>{e.preventDefault();
+ const url=$('lurl').value.trim(),pw=$('lpw').value;if(!url||!pw)return;
+ $('lgo').disabled=true;
+ try{try{$('lrem').checked?localStorage.setItem(SKEY,url):localStorage.removeItem(SKEY)}catch(e){}
+  start(await load(url,pw))}
+ catch(err){$('lmsg').textContent=err.message||String(err);$('lgo').disabled=false}
+});
+
+$('byYear').onclick=()=>{state.mode='year';$('byYear').setAttribute('aria-pressed','true');$('byType').setAttribute('aria-pressed','false');refresh()};
+$('byType').onclick=()=>{state.mode='type';$('byType').setAttribute('aria-pressed','true');$('byYear').setAttribute('aria-pressed','false');refresh()};
+$('years').onclick=e=>{const b=e.target.closest('[data-y]');if(!b)return;const y=+b.dataset.y;state.years.has(y)?state.years.delete(y):state.years.add(y);refresh()};
+$('types').onclick=e=>{const b=e.target.closest('[data-k]');if(!b)return;const k=b.dataset.k;state.types.has(k)?state.types.delete(k):state.types.add(k);refresh()};
+$('months').onclick=e=>{const b=e.target.closest('[data-m]');if(!b)return;state.month=state.month===b.dataset.m?null:b.dataset.m;refresh()};
+$('places').onclick=e=>{const b=e.target.closest('[data-p]');if(!b)return;const p=placeIndex[b.dataset.p];if(!p)return;
+ const ts=p.ts.filter(visible).length?p.ts.filter(visible):p.ts;
+ const pts=p.name==='其他地点'?ts.map(t=>t.pts[0]):ts.flatMap(t=>t.pts);map.fitBounds(L.latLngBounds(pts),{padding:[24,24],maxZoom:15});
+ if(matchMedia('(max-width:820px)').matches)$('map').scrollIntoView({behavior:'smooth'})};
+new MutationObserver(()=>{recolorBase();refresh()}).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{recolorBase();refresh()});
+tiles.options.v=isDark()?'dark_all':'light_all';
+}
+</script>
+</body>
+</html>
